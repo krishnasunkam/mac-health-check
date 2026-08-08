@@ -43,6 +43,46 @@ NAMES=(); VALUES=(); GRADES=(); FINDINGS=()
 row() { NAMES+=("$1"); VALUES+=("$2"); GRADES+=("$3"); }
 finding() { FINDINGS+=("$1"); }
 
+# Processes with no user remedy, plus Apple's maintenance daemons, whose remedy
+# is to wait. kernel_task is exempt because high CPU there means it is
+# suppressing heat, so flagging it would blame the fire extinguisher. User apps
+# and agent sessions are deliberately NOT exempt: the rate gate already clears
+# them, and a name allowlist is how the original blind spot in this check
+# survived for months.
+is_exempt() {
+  case "$1" in
+    kernel_task|WindowServer|launchd|logd|configd) return 0;;
+    photolibraryd|photoanalysisd|mediaanalysisd|backupd|cloudd|bird) return 0;;
+    mds|mds_stores|mdworker|mdworker_shared|mdsync|Spotlight) return 0;;
+    *) return 1;;
+  esac
+}
+
+# Convert a ps time or etime field to seconds. Formats seen in the wild:
+# SS, SS.CC, MM:SS.CC, HH:MM:SS, DD-HH:MM:SS.
+ps_seconds() {
+  printf '%s' "$1" | awk '{
+    d = 0; s = $0
+    if (s ~ /-/) { split(s, r, "-"); d = r[1] + 0; s = r[2] }
+    n = split(s, a, ":")
+    if (n == 3)      print d*86400 + a[1]*3600 + a[2]*60 + a[3]
+    else if (n == 2) print d*86400 + a[1]*60 + a[2]
+    else             print d*86400 + a[1]
+  }'
+}
+
+# ---- the test seam ----------------------------------------------------------
+# Sourcing with MHC_LIB=1 exposes the graders and classifiers WITHOUT measuring
+# this machine, so the pure logic can be tested against fixtures. The script
+# measures and grades in one pass by design, and this is the smallest seam that
+# makes it testable: everything above is pure, everything below touches the
+# system. `return` is only valid in a sourced file, which is exactly the case
+# this guard serves.
+if [ "${MHC_LIB:-0}" = "1" ]; then
+  return 0 2>/dev/null || exit 0
+fi
+# -----------------------------------------------------------------------------
+
 # ===== MEASURE =====
 DISK_LINE=$(df -k /System/Volumes/Data 2>/dev/null | tail -1)
 [ -z "$DISK_LINE" ] && DISK_LINE=$(df -k / | tail -1)
@@ -119,21 +159,6 @@ done < <(ps -Axo pid=,etime=,command= | grep -F "Chrome.app/Contents/MacOS/Googl
 # design: it clears every build, render, export, and script, and it is why a
 # two-minute script at full tilt stays clean while a ten-hour browser tab does not.
 #
-# The exemption list holds processes with no user remedy (kernel_task is the
-# thermal manager; flagging it blames the fire extinguisher) and Apple's
-# maintenance daemons, which legitimately run hot for hours and whose remedy is
-# to wait. User apps and agent sessions are deliberately NOT exempt: the rate
-# gate already clears them, and a name allowlist is how the original blind spot
-# in this check survived for months.
-is_exempt() {
-  case "$1" in
-    kernel_task|WindowServer|launchd|logd|configd) return 0;;
-    photolibraryd|photoanalysisd|mediaanalysisd|backupd|cloudd|bird) return 0;;
-    mds|mds_stores|mdworker|mdworker_shared|mdsync|Spotlight) return 0;;
-    *) return 1;;
-  esac
-}
-
 SNAP1=$(mktemp) || SNAP1=""
 SNAP2=$(mktemp) || SNAP2=""
 BURNERS=""
